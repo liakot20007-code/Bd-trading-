@@ -1,0 +1,150 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "User Account",
+      "description": "Registered BD Trading user account with sequential ID starting at 1000 and virtual practice balance.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID of the account owner." },
+        "userNumber": { "type": "integer", "description": "Unique sequential numeric User ID starting at 1000." },
+        "fullName": { "type": "string", "description": "User full display name." },
+        "email": { "type": "string", "description": "Verified account email address." },
+        "balance": { "type": "number", "description": "Virtual practice balance in BDT (starts at 0.00)." },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"], "description": "Account status." },
+        "lastTradeId": { "type": "string", "description": "ID of the most recent trade associated with a balance transaction." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of registration." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last modification." }
+      },
+      "required": ["uid", "userNumber", "fullName", "email", "balance", "status", "createdAt", "updatedAt"]
+    },
+    "UserIdCounter": {
+      "title": "User ID Counter",
+      "description": "Atomic sequential counter issuing unique User IDs starting at 1000.",
+      "type": "object",
+      "properties": {
+        "nextId": { "type": "integer", "description": "Next sequential user ID to assign." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last increment." }
+      },
+      "required": ["nextId", "updatedAt"]
+    },
+    "TradeRecord": {
+      "title": "Trade Record",
+      "description": "Individual demo trade placed on XAUUSD with amount, duration, entry/exit prices, and outcome.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the trader." },
+        "userNumber": { "type": "integer", "description": "Trader sequential User ID." },
+        "userName": { "type": "string", "description": "Trader display name snapshot." },
+        "symbol": { "type": "string", "enum": ["XAUUSD"], "description": "Trading pair symbol." },
+        "direction": { "type": "string", "enum": ["BUY", "SELL"], "description": "Trade direction." },
+        "amount": { "type": "number", "description": "Virtual stake amount in BDT." },
+        "durationSeconds": { "type": "integer", "enum": [15, 30, 60, 120, 300], "description": "Trade expiry duration in seconds." },
+        "entryPrice": { "type": "number", "description": "XAUUSD entry price." },
+        "exitPrice": { "type": "number", "description": "XAUUSD exit price once settled." },
+        "payoutRate": { "type": "number", "description": "Profit payout multiplier (0.85)." },
+        "payout": { "type": "number", "description": "Total returned amount on settlement." },
+        "status": { "type": "string", "enum": ["OPEN", "WON", "LOST", "DRAW"], "description": "Lifecycle status of the trade." },
+        "expiresAtMs": { "type": "integer", "description": "Epoch millisecond target expiry time." },
+        "settledAt": { "type": "string", "format": "date-time", "description": "Server timestamp when settled." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when opened." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": ["userId", "userNumber", "userName", "symbol", "direction", "amount", "durationSeconds", "entryPrice", "payoutRate", "payout", "status", "expiresAtMs", "createdAt", "updatedAt"]
+    },
+    "AdminRole": {
+      "title": "Admin Role",
+      "description": "Server-managed administrator role membership document keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Administrator email address." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp granted." }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "AdminActivityLog": {
+      "title": "Admin Activity Log",
+      "description": "Immutable audit trail of all administrative actions.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string", "description": "Firebase Auth UID of the administrator." },
+        "adminEmail": { "type": "string", "description": "Email of the administrator." },
+        "action": { "type": "string", "description": "Action identifier (e.g. ADD_BALANCE, DEDUCT_BALANCE, SUSPEND_USER, REACTIVATE_USER, UPDATE_TELEGRAM)." },
+        "targetUserId": { "type": "string", "description": "Optional affected user Firebase UID." },
+        "targetUserNumber": { "type": "integer", "description": "Optional affected user sequential ID." },
+        "amount": { "type": "number", "description": "Optional balance delta amount." },
+        "details": { "type": "string", "description": "Human-readable audit description." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the action." }
+      },
+      "required": ["adminUid", "adminEmail", "action", "details", "createdAt"]
+    },
+    "ContactSettings": {
+      "title": "Contact Settings",
+      "description": "App-wide Telegram contact support settings managed by administrators.",
+      "type": "object",
+      "properties": {
+        "telegramHandle": { "type": "string", "description": "Support Telegram handle (e.g. @bdtrading00)." },
+        "telegramUrl": { "type": "string", "description": "HTTPS Telegram deep link URL." },
+        "supportHours": { "type": "string", "description": "Support availability description." },
+        "updatedBy": { "type": "string", "description": "Admin UID who updated the setting." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last update." }
+      },
+      "required": ["telegramHandle", "telegramUrl", "supportHours", "updatedBy", "updatedAt"]
+    },
+    "BalanceTransaction": {
+      "title": "Balance Transaction",
+      "description": "Immutable ledger entry recording every virtual practice balance debit, credit, or refund.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the account holder." },
+        "userNumber": { "type": "integer", "description": "Sequential User ID of the account holder." },
+        "type": { "type": "string", "enum": ["ADMIN_CREDIT", "ADMIN_DEBIT", "TRADE_OPEN_DEBIT", "TRADE_WIN_CREDIT", "TRADE_DRAW_REFUND"], "description": "Transaction type." },
+        "amount": { "type": "number", "description": "Positive transaction amount in BDT." },
+        "balanceBefore": { "type": "number", "description": "Account balance prior to transaction." },
+        "balanceAfter": { "type": "number", "description": "Account balance after transaction." },
+        "referenceId": { "type": "string", "description": "Related trade ID or admin log ID." },
+        "note": { "type": "string", "description": "Optional transaction description." },
+        "createdByUid": { "type": "string", "description": "UID of the actor (user or admin) initiating the transaction." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp of the ledger entry." }
+      },
+      "required": ["userId", "userNumber", "type", "amount", "balanceBefore", "balanceAfter", "createdByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "User profiles, sequential User IDs, account status, and virtual practice balances."
+    },
+    "/counters/{counterId}": {
+      "schema": { "$ref": "#/entities/UserIdCounter" },
+      "description": "Atomic sequential counter starting at 1000 for new user registrations."
+    },
+    "/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeRecord" },
+      "description": "Demo XAUUSD trading orders and settled history."
+    },
+    "/balanceTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/BalanceTransaction" },
+      "description": "Immutable virtual balance ledger linked to trades and admin adjustments."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Authorized administrator UIDs checked server-side in security rules."
+    },
+    "/admin_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Legacy immutable log path preserved non-destructively."
+    },
+    "/adminLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Canonical immutable log of all administrative actions."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ContactSettings" },
+      "description": "Legacy Telegram support settings path preserved non-destructively."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/ContactSettings" },
+      "description": "Canonical global Telegram support configuration managed by admins."
+    }
+  }
+}

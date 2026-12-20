@@ -1,0 +1,348 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Helper Primitives ---
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Server-side admin check: verified owner email OR explicit /admins/{uid} document.
+    // Never trusts client-supplied role fields or unverified emails.
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'liakot20007@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // --- Schema Validators ---
+
+    function isValidUserAccount(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.userNumber is int && data.userNumber >= 1000 &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.balance is number && data.balance >= 0 && data.balance <= 100000000 &&
+             data.status in ['ACTIVE', 'SUSPENDED'] &&
+             (!('lastTradeId' in data) || (data.lastTradeId is string && isValidId(data.lastTradeId))) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCounter(data) {
+      return data.nextId is int && data.nextId >= 1001 && data.nextId <= 100000000 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTrade(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.userNumber is int && data.userNumber >= 1000 &&
+             data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 80 &&
+             data.symbol == 'XAUUSD' &&
+             data.direction in ['BUY', 'SELL'] &&
+             data.amount is number && data.amount >= 10 && data.amount <= 100000 &&
+             data.durationSeconds in [15, 30, 60, 120, 300] &&
+             data.entryPrice is number && data.entryPrice > 0 && data.entryPrice <= 1000000 &&
+             (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice > 0 && data.exitPrice <= 1000000)) &&
+             data.payoutRate is number && data.payoutRate >= 0.5 && data.payoutRate <= 1.0 &&
+             data.payout is number && data.payout >= 0 && data.payout <= (data.amount * 2.0 + 0.01) &&
+             data.status in ['OPEN', 'WON', 'LOST', 'DRAW'] &&
+             data.expiresAtMs is int && data.expiresAtMs > 0 &&
+             (!('settledAt' in data) || isValidTimestamp(data.settledAt)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAdminLog(data) {
+      return data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+             data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 120 &&
+             data.action is string && data.action.size() >= 2 && data.action.size() <= 60 &&
+             (!('targetUserId' in data) || (data.targetUserId is string && data.targetUserId.size() <= 128)) &&
+             (!('targetUserNumber' in data) || (data.targetUserNumber is int && data.targetUserNumber >= 1000)) &&
+             (!('amount' in data) || data.amount is number) &&
+             data.details is string && data.details.size() >= 1 && data.details.size() <= 300 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidBalanceTransaction(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.userNumber is int && data.userNumber >= 1000 &&
+             data.type in ['ADMIN_CREDIT', 'ADMIN_DEBIT', 'TRADE_OPEN_DEBIT', 'TRADE_WIN_CREDIT', 'TRADE_DRAW_REFUND'] &&
+             data.amount is number && data.amount > 0 && data.amount <= 10000000 &&
+             data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 100000000 &&
+             data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 100000000 &&
+             (!('referenceId' in data) || (data.referenceId is string && isValidId(data.referenceId))) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidContactSettings(data) {
+      return data.telegramHandle is string && data.telegramHandle.size() >= 2 && data.telegramHandle.size() <= 64 &&
+             data.telegramUrl is string && data.telegramUrl.size() >= 13 && data.telegramUrl.size() <= 200 &&
+             data.telegramUrl.matches('^https://t\\.me/[a-zA-Z0-9_\\+/\\-]+$') &&
+             data.supportHours is string && data.supportHours.size() >= 1 && data.supportHours.size() <= 120 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- Atomic Balance Transition Helpers ---
+
+    function isUserTradeOpenDebit(userId) {
+      let tradePath = /databases/$(database)/documents/trades/$(incoming().lastTradeId);
+      let afterTrade = getAfter(tradePath).data;
+      return incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'lastTradeId', 'updatedAt']) &&
+             incoming().balance < existing().balance &&
+             !exists(tradePath) &&
+             afterTrade.userId == userId &&
+             afterTrade.status == 'OPEN' &&
+             (existing().balance - incoming().balance) >= (afterTrade.amount - 0.01) &&
+             (existing().balance - incoming().balance) <= (afterTrade.amount + 0.01);
+    }
+
+    function isUserTradeSettleCredit(userId) {
+      let tradePath = /databases/$(database)/documents/trades/$(incoming().lastTradeId);
+      let beforeTrade = get(tradePath).data;
+      let afterTrade = getAfter(tradePath).data;
+      return incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'lastTradeId', 'updatedAt']) &&
+             incoming().balance >= existing().balance &&
+             exists(tradePath) &&
+             beforeTrade.userId == userId &&
+             beforeTrade.status == 'OPEN' &&
+             afterTrade.status in ['WON', 'DRAW'] &&
+             (incoming().balance - existing().balance) >= (afterTrade.payout - 0.01) &&
+             (incoming().balance - existing().balance) <= (afterTrade.payout + 0.01);
+    }
+
+    function isValidSequentialRegistration(userNumber) {
+      let counterPath = /databases/$(database)/documents/counters/userId;
+      return (!exists(counterPath) &&
+              userNumber == 1000 &&
+              getAfter(counterPath).data.nextId == 1001) ||
+             (exists(counterPath) &&
+              userNumber == get(counterPath).data.nextId &&
+              getAfter(counterPath).data.nextId == userNumber + 1);
+    }
+
+    // --- Collection Rules ---
+
+    // Admins registry: users can check only their own admin document; only admins manage list/writes.
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin();
+    }
+
+    // Sequential User ID counter starting at 1000 (cannot be bumped without creating a new user doc).
+    match /counters/{counterId} {
+      allow get: if isSignedIn() && counterId == 'userId';
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       counterId == 'userId' &&
+                       !exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       incoming().keys().hasAll(['nextId', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['nextId', 'updatedAt']) &&
+                       incoming().nextId == 1001 &&
+                       isValidCounter(incoming());
+      allow update: if isSignedIn() &&
+                       counterId == 'userId' &&
+                       !exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       isValidCounter(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['nextId', 'updatedAt']) &&
+                       incoming().nextId == existing().nextId + 1;
+      allow delete: if false;
+    }
+
+    // Registered user accounts (strict PII isolation: owner or admin only).
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().uid == request.auth.uid &&
+                       (!('email' in request.auth.token) || incoming().email == request.auth.token.email) &&
+                       incoming().balance == 0 &&
+                       incoming().status == 'ACTIVE' &&
+                       incoming().keys().hasAll(['uid', 'userNumber', 'fullName', 'email', 'balance', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'userNumber', 'fullName', 'email', 'balance', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidUserAccount(incoming()) &&
+                       isValidSequentialRegistration(incoming().userNumber);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserAccount(incoming()) &&
+                       incoming().uid == existing().uid &&
+                       incoming().userNumber == existing().userNumber &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'balance', 'status', 'updatedAt'])) ||
+                         (request.auth.uid == userId &&
+                           existing().status == 'ACTIVE' &&
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'updatedAt']) ||
+                             isUserTradeOpenDebit(userId) ||
+                             isUserTradeSettleCredit(userId)
+                           ))
+                       );
+
+      allow delete: if false;
+    }
+
+    // Demo trading records.
+    match /trades/{tradeId} {
+      allow get: if isSignedIn() && isValidId(tradeId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(tradeId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().payout == 0 &&
+                       !('exitPrice' in incoming()) &&
+                       !('settledAt' in incoming()) &&
+                       incoming().keys().hasAll(['userId', 'userNumber', 'userName', 'symbol', 'direction', 'amount', 'durationSeconds', 'entryPrice', 'payoutRate', 'payout', 'status', 'expiresAtMs', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'userNumber', 'userName', 'symbol', 'direction', 'amount', 'durationSeconds', 'entryPrice', 'payoutRate', 'payout', 'status', 'expiresAtMs', 'createdAt', 'updatedAt']) &&
+                       isValidTrade(incoming()) &&
+                       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE' &&
+                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance >= 0 &&
+                       getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance < get(/databases/$(database)/documents/users/$(request.auth.uid)).data.balance;
+
+      allow update: if isSignedIn() &&
+                       isValidId(tradeId) &&
+                       isValidTrade(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().userNumber == existing().userNumber &&
+                       incoming().userName == existing().userName &&
+                       incoming().symbol == existing().symbol &&
+                       incoming().direction == existing().direction &&
+                       incoming().amount == existing().amount &&
+                       incoming().durationSeconds == existing().durationSeconds &&
+                       incoming().entryPrice == existing().entryPrice &&
+                       incoming().payoutRate == existing().payoutRate &&
+                       incoming().expiresAtMs == existing().expiresAtMs &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (existing().userId == request.auth.uid &&
+                           existing().status == 'OPEN' &&
+                           incoming().status in ['WON', 'LOST', 'DRAW'] &&
+                           ('exitPrice' in incoming()) &&
+                           ('settledAt' in incoming()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'exitPrice', 'payout', 'settledAt', 'updatedAt']) &&
+                           (
+                             (incoming().status == 'WON' &&
+                               incoming().payout >= (existing().amount * (1.0 + existing().payoutRate) - 0.02) &&
+                               incoming().payout <= (existing().amount * (1.0 + existing().payoutRate) + 0.02)) ||
+                             (incoming().status == 'DRAW' &&
+                               incoming().payout >= (existing().amount - 0.01) &&
+                               incoming().payout <= (existing().amount + 0.01)) ||
+                             (incoming().status == 'LOST' && incoming().payout == 0)
+                           ))
+                       );
+
+      allow delete: if false;
+    }
+
+    // Immutable virtual balance ledger (users read own only; admins read all; updates/deletes blocked).
+    match /balanceTransactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(txId) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'userNumber', 'type', 'amount', 'balanceBefore', 'balanceAfter', 'createdByUid', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'userNumber', 'type', 'amount', 'balanceBefore', 'balanceAfter', 'referenceId', 'note', 'createdByUid', 'createdAt']) &&
+                       isValidBalanceTransaction(incoming()) &&
+                       (
+                         (isAdmin() && incoming().type in ['ADMIN_CREDIT', 'ADMIN_DEBIT']) ||
+                         (incoming().userId == request.auth.uid &&
+                           incoming().type in ['TRADE_OPEN_DEBIT', 'TRADE_WIN_CREDIT', 'TRADE_DRAW_REFUND'] &&
+                           ('referenceId' in incoming()) &&
+                           getAfter(/databases/$(database)/documents/trades/$(incoming().referenceId)).data.userId == request.auth.uid)
+                       );
+
+      allow update, delete: if false;
+    }
+
+    // Immutable admin activity logs (legacy snake_case preserved non-destructively).
+    match /admin_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(logId) &&
+                       incoming().adminUid == request.auth.uid &&
+                       incoming().keys().hasAll(['adminUid', 'adminEmail', 'action', 'details', 'createdAt']) &&
+                       incoming().keys().hasOnly(['adminUid', 'adminEmail', 'action', 'targetUserId', 'targetUserNumber', 'amount', 'details', 'createdAt']) &&
+                       isValidAdminLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // Immutable admin activity logs (canonical camelCase).
+    match /adminLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+                       isValidId(logId) &&
+                       incoming().adminUid == request.auth.uid &&
+                       incoming().keys().hasAll(['adminUid', 'adminEmail', 'action', 'details', 'createdAt']) &&
+                       incoming().keys().hasOnly(['adminUid', 'adminEmail', 'action', 'targetUserId', 'targetUserNumber', 'amount', 'details', 'createdAt']) &&
+                       isValidAdminLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // Telegram contact configuration (legacy snake_case preserved non-destructively).
+    match /app_settings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'contact';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               settingId == 'contact' &&
+                               incoming().updatedBy == request.auth.uid &&
+                               incoming().keys().hasAll(['telegramHandle', 'telegramUrl', 'supportHours', 'updatedBy', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['telegramHandle', 'telegramUrl', 'supportHours', 'updatedBy', 'updatedAt']) &&
+                               isValidContactSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Telegram contact configuration (canonical camelCase).
+    match /appSettings/{settingId} {
+      allow get: if isSignedIn() && settingId == 'contact';
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               settingId == 'contact' &&
+                               incoming().updatedBy == request.auth.uid &&
+                               incoming().keys().hasAll(['telegramHandle', 'telegramUrl', 'supportHours', 'updatedBy', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['telegramHandle', 'telegramUrl', 'supportHours', 'updatedBy', 'updatedAt']) &&
+                               isValidContactSettings(incoming());
+      allow delete: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "BD Trading",
+  "description": "Demo gold trading app with live XAUUSD charts, virtual practice wallet, and protected admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
